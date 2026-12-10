@@ -1,0 +1,38 @@
+MODEL HUB - GUIDE FOR AI ASSISTANTS
+===================================
+Site:  {{SITE}}
+Repo:  {{REPO}}
+
+This is a shared library of Roblox models (.fbx) made by a group of friends. Everything is sorted by folder.
+The website updates itself on every push, so adding a model means putting it in the right folder and pushing.
+
+FOLDER RULE (this is the whole system)
+--------------------------------------
+    models/<Game_Name>/<Model_Name>/<Model_Name>.fbx
+    models/<Game_Name>/<Model_Name>/textures/...        (only if it has separate texture files)
+    models/<Game_Name>/<Model_Name>/thumb.jpg           (optional preview picture, square is best)
+    models/<Game_Name>/<Model_Name>/meta.json           (optional: {"tris": 1234})
+
+- <Game_Name> = the game the model is for, spaces written as underscores (Ant_Evolution). Reuse an existing game
+  folder if one fits (check with the command below) so models stay grouped.
+- <Model_Name> = letters, digits and underscores only, no spaces (Ant_Queen, Hat_Bucket). The .fbx must be named
+  exactly like its folder.
+- One model per folder. Never rename or delete someone else's model without being asked.
+
+ADD A MODEL (easiest, one command)
+----------------------------------
+1. Get the repo once:   git clone {{REPO}}.git        (needs write access; otherwise fork it and open a pull request)
+2. From inside the repo folder run:
+
+   python tools/add_model.py "C:\path\to\Model.fbx" --game "Game Name"
+
+   Optional: --name Model_Name   --thumb "C:\path\to\preview.jpg"   --no-push
+   It cleans the names, picks up the textures next to the .fbx (a Model.fbm folder or a textures folder), puts the
+   files in the right folder, then pulls, commits and pushes. The site shows the model about a minute later.
+3. See which games already exist:   python tools/add_model.py --list-games
+
+IMPORT A MODEL INTO ROBLOX STUDIO
+---------------------------------
+Open the site, select models, press "Copy for Claude" (or "Download all"). Each model is the folder
+<Game>/<Name>/ containing <Name>.fbx. Import the .fbx with the 3D Importer, 1 unit = 1 stud, keep the exact
+<Name> as the model name.

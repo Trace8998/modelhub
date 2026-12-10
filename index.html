@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Model Hub</title>
+<style>
+:root{--bg:#17191d;--panel:#20242a;--card:#262b32;--line:#343a43;--ink:#e8e6e1;--mut:#8e949d;--green:#3fd36e;--blue:#5aa9ff;--warn:#f0b34a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 "Segoe UI",system-ui,sans-serif}
+header{position:sticky;top:0;z-index:10;background:var(--panel);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+header h1{font-size:16px;margin:0 8px 0 0;font-weight:700}
+#search{flex:1 1 160px;min-width:140px;max-width:260px;background:var(--bg);border:1px solid var(--line);color:var(--ink);border-radius:6px;padding:7px 10px;font:inherit}
+button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:7px 12px;cursor:pointer}
+button:hover{border-color:var(--mut)}
+button:disabled{opacity:.4;cursor:default}
+button.go{background:var(--green);border-color:var(--green);color:#0c2615}
+button.go:disabled{background:var(--card);color:var(--ink);border-color:var(--line)}
+button.blue{background:var(--blue);border-color:var(--blue);color:#07213d}
+button.blue:disabled{background:var(--card);color:var(--ink);border-color:var(--line)}
+.sp{flex:1}
+#status{color:var(--mut);font-size:12px;min-height:16px;padding:4px 16px 0}
+#chips{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px 0}
+.chip{font-size:12px;font-weight:600;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:3px 10px;cursor:pointer;color:var(--mut)}
+.chip.on{color:var(--ink);border-color:var(--green)}
+main{padding:6px 16px 80px}
+.sec{display:flex;align-items:center;gap:10px;margin:24px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+.sec h2{font-size:15px;margin:0}
+.sec .n{color:var(--mut);font-size:12px;flex:1}
+.sec button{padding:3px 9px;font-size:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.card{position:relative;background:var(--card);border:3px solid transparent;border-radius:10px;overflow:hidden;cursor:pointer;user-select:none}
+.card:hover{border-color:var(--line)}
+.card.sel{border-color:var(--green);box-shadow:0 0 0 1px var(--green),0 0 14px rgba(63,211,110,.35)}
+.card .img{aspect-ratio:1;background:#1b1e23;display:flex;align-items:center;justify-content:center;color:var(--mut);font-size:11px}
+.card img{width:100%;height:100%;object-fit:cover;display:block}
+.card .meta{padding:6px 8px 7px}
+.card .nm{font-size:12px;font-weight:600;word-break:break-word}
+.card .sub{font-size:11px;color:var(--mut)}
+.tick{position:absolute;top:6px;right:6px;width:22px;height:22px;border-radius:50%;background:var(--green);color:#0c2615;font-weight:800;font-size:14px;display:none;align-items:center;justify-content:center}
+.card.sel .tick{display:flex}
+.have{position:absolute;top:6px;left:6px;background:rgba(90,169,255,.92);color:#07213d;font-size:10px;font-weight:700;border-radius:4px;padding:1px 6px;display:none}
+.card.own .have{display:block}
+#empty{color:var(--mut);padding:40px 0;text-align:center;display:none}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#000c;color:#fff;padding:9px 16px;border-radius:8px;display:none;z-index:20}
+</style>
+</head>
+<body>
+<header>
+  <h1>Model Hub</h1>
+  <input id="search" type="search" placeholder="Search models...">
+  <button id="selVis">Select shown</button>
+  <button id="clear">Clear</button>
+  <span class="sp"></span>
+  <span id="count" style="color:var(--mut);font-size:13px"></span>
+  <a href="AI_GUIDE.txt" target="_blank" style="color:var(--mut);font-size:12px;text-decoration:underline">How to add a model</a>
+  <button id="scan" title="Pick the folder where your models are; anything already there gets marked as downloaded">Scan my folder</button>
+  <button id="copy">Copy for Claude</button>
+  <button id="dlNeed" class="blue">Download needed</button>
+  <button id="dlAll" class="go">Download all</button>
+</header>
+<div id="status"></div>
+<div id="chips"></div>
+<main id="main"></main>
+<div id="empty">Nothing matches.</div>
+<div id="toast"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script>
+const PART_MAX = 250 * 1024 * 1024; // split big downloads into zips under ~250 MB
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+let models = [];
+const sel = new Set();
+const owned = new Set(store.get('modelhub_owned', []));
+let activeGroup = null;
+let busy = false;
+
+function toast(msg, ms = 2600) {
+  const t = $('toast'); t.textContent = msg; t.style.display = 'block';
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = 'none', ms);
+}
+const fmtMB = b => (b / 1048576).toFixed(b > 10485760 ? 0 : 1) + ' MB';
+
+async function load() {
+  const r = await fetch('data/models.json?t=' + Date.now());
+  const j = await r.json();
+  models = j.models;
+  render();
+}
+
+function visible() {
+  const q = $('search').value.trim().toLowerCase();
+  return models.filter(m =>
+    (!activeGroup || m.group === activeGroup) &&
+    (!q || m.name.toLowerCase().includes(q) || m.group.toLowerCase().includes(q)));
+}
+
+function render() {
+  const vis = visible();
+  const groups = [...new Set(models.map(m => m.group))];
+  const chips = $('chips'); chips.innerHTML = '';
+  const all = document.createElement('span');
+  all.className = 'chip' + (activeGroup ? '' : ' on'); all.textContent = 'All (' + models.length + ')';
+  all.onclick = () => { activeGroup = null; render(); }; chips.appendChild(all);
+  groups.forEach(g => {
+    const c = document.createElement('span');
+    c.className = 'chip' + (activeGroup === g ? ' on' : '');
+    c.textContent = g + ' (' + models.filter(m => m.group === g).length + ')';
+    c.onclick = () => { activeGroup = activeGroup === g ? null : g; render(); };
+    chips.appendChild(c);
+  });
+
+  const main = $('main'); main.innerHTML = '';
+  $('empty').style.display = vis.length ? 'none' : 'block';
+  groups.forEach(g => {
+    const items = vis.filter(m => m.group === g);
+    if (!items.length) return;
+    const s = document.createElement('div'); s.className = 'sec';
+    const h = document.createElement('h2'); h.textContent = g;
+    const n = document.createElement('span'); n.className = 'n'; n.textContent = items.length + ' models';
+    const b1 = document.createElement('button'); b1.textContent = 'Select all';
+    b1.onclick = () => { items.forEach(m => sel.add(m.id)); refresh(); };
+    const b2 = document.createElement('button'); b2.textContent = 'Clear';
+    b2.onclick = () => { items.forEach(m => sel.delete(m.id)); refresh(); };
+    s.append(h, n, b1, b2); main.appendChild(s);
+    const grid = document.createElement('div'); grid.className = 'grid'; main.appendChild(grid);
+    items.forEach(m => grid.appendChild(card(m)));
+  });
+  updateBar();
+}
+
+function card(m) {
+  const c = document.createElement('div');
+  c.className = 'card'; c.dataset.id = m.id;
+  const img = document.createElement('div'); img.className = 'img';
+  if (m.thumb) {
+    const i = document.createElement('img'); i.loading = 'lazy'; i.alt = m.name; i.src = encodeURI(m.thumb);
+    i.onerror = () => { img.textContent = 'no preview'; i.remove(); };
+    img.appendChild(i);
+  } else img.textContent = 'no preview';
+  const meta = document.createElement('div'); meta.className = 'meta';
+  const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = m.name;
+  const sub = document.createElement('div'); sub.className = 'sub';
+  sub.textContent = (m.tris ? m.tris.toLocaleString() + ' tris · ' : '') + fmtMB(m.bytes);
+  meta.append(nm, sub);
+  const tick = document.createElement('div'); tick.className = 'tick'; tick.textContent = '✓';
+  const have = document.createElement('div'); have.className = 'have'; have.textContent = 'HAVE IT';
+  c.append(img, meta, tick, have);
+  paint(c, m);
+  c.onclick = () => { sel.has(m.id) ? sel.delete(m.id) : sel.add(m.id); paint(c, m); updateBar(); };
+  return c;
+}
+function paint(c, m) {
+  c.classList.toggle('sel', sel.has(m.id));
+  c.classList.toggle('own', owned.has(m.id));
+}
+function refresh() {
+  document.querySelectorAll('.card').forEach(c => paint(c, models.find(m => m.id === c.dataset.id)));
+  updateBar();
+}
+const chosen = () => models.filter(m => sel.has(m.id));
+const needed = () => chosen().filter(m => !owned.has(m.id));
+
+function updateBar() {
+  const a = chosen(), n = needed();
+  $('count').textContent = a.length ? a.length + ' selected · ' + fmtMB(a.reduce((s, m) => s + m.bytes, 0)) : '';
+  $('dlAll').textContent = 'Download all' + (a.length ? ' (' + a.length + ')' : '');
+  $('dlNeed').textContent = 'Download needed' + (a.length ? ' (' + n.length + ')' : '');
+  $('dlAll').disabled = busy || !a.length;
+  $('dlNeed').disabled = busy || !n.length;
+  $('copy').disabled = !a.length;
+}
+
+async function download(list) {
+  if (busy || !list.length) return;
+  busy = true; updateBar();
+  const parts = []; let cur = [], size = 0;
+  list.forEach(m => {
+    if (cur.length && size + m.bytes > PART_MAX) { parts.push(cur); cur = []; size = 0; }
+    cur.push(m); size += m.bytes;
+  });
+  if (cur.length) parts.push(cur);
+  try {
+    let done = 0;
+    for (let p = 0; p < parts.length; p++) {
+      const zip = new JSZip();
+      for (const m of parts[p]) {
+        for (const f of m.files) {
+          $('status').textContent = 'Fetching ' + m.name + ' (' + (++done) + ')...';
+          const r = await fetch(encodeURI(f.path));
+          if (!r.ok) throw new Error(f.path + ' -> ' + r.status);
+          zip.file(m.group + '/' + m.name + '/' + f.rel, await r.arrayBuffer());
+        }
+      }
+      $('status').textContent = 'Zipping part ' + (p + 1) + ' of ' + parts.length + '...';
+      const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = parts.length === 1 ? 'models.zip' : 'models_part' + (p + 1) + 'of' + parts.length + '.zip';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      parts[p].forEach(m => owned.add(m.id));
+      store.set('modelhub_owned', [...owned]);
+    }
+    $('status').textContent = 'Done: ' + list.length + ' models in ' + parts.length + ' zip' + (parts.length > 1 ? 's' : '') + '. Unzip them into your project folder.';
+  } catch (e) {
+    $('status').textContent = 'Download failed: ' + e.message;
+  }
+  busy = false; refresh();
+}
+
+function copyText() {
+  const list = chosen();
+  const origin = location.href.replace(/[#?].*$/, '').replace(/index\.html$/, '');
+  const lines = [];
+  lines.push('MODEL IMPORT LIST (' + list.length + ' models)');
+  lines.push('Source site: ' + origin);
+  lines.push('Guide (read this first, it says where models go and how to add new ones): ' + origin + 'AI_GUIDE.txt');
+  lines.push('');
+  lines.push('Instructions for Claude: find each model below on my PC (search my Downloads folder and the unzipped');
+  lines.push('"models" folders for the folder <Group>/<Name>/). Each folder has <Name>.fbx plus a textures folder when it');
+  lines.push('has one. Import every <Name>.fbx into Roblox Studio (1 unit = 1 stud), keep the exact Name as the model name,');
+  lines.push('and put them in the folder named after the Group. If one is missing on my PC, download it from the URL on its line.');
+  lines.push('');
+  lines.push('# Group / Name | fbx path | tris | download URL');
+  list.forEach(m => {
+    const fbx = m.files.find(f => /\.fbx$/i.test(f.rel)) || m.files[0];
+    lines.push(m.group + ' / ' + m.name + ' | ' + m.group + '/' + m.name + '/' + fbx.rel + ' | ' + (m.tris || '?') + ' | ' + new URL(encodeURI(fbx.path), origin).href);
+  });
+  return lines.join('\n');
+}
+async function copy() {
+  const t = copyText();
+  try { await navigator.clipboard.writeText(t); }
+  catch (e) {
+    const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); ta.remove();
+  }
+  toast('Copied ' + chosen().length + ' models. Paste it to Claude.');
+}
+
+async function scanFolder() {
+  if (!window.showDirectoryPicker) { toast('Folder scan needs Chrome or Edge.'); return; }
+  try {
+    const root = await showDirectoryPicker();
+    const have = new Set();
+    let seen = 0;
+    async function walk(dir, depth) {
+      if (depth > 8 || seen > 200000) return;
+      for await (const [name, h] of dir.entries()) {
+        seen++;
+        if (h.kind === 'directory') await walk(h, depth + 1);
+        else if (/\.fbx$/i.test(name)) have.add(name.toLowerCase());
+      }
+    }
+    $('status').textContent = 'Scanning...';
+    await walk(root, 0);
+    let hit = 0;
+    models.forEach(m => {
+      const fbx = m.files.find(f => /\.fbx$/i.test(f.rel));
+      if (fbx && have.has(fbx.rel.split('/').pop().toLowerCase())) { owned.add(m.id); hit++; }
+    });
+    store.set('modelhub_owned', [...owned]);
+    $('status').textContent = 'Scan done: ' + hit + ' of your models are already in that folder.';
+    refresh();
+  } catch (e) { $('status').textContent = ''; }
+}
+
+$('search').oninput = render;
+$('selVis').onclick = () => { visible().forEach(m => sel.add(m.id)); refresh(); };
+$('clear').onclick = () => { sel.clear(); refresh(); };
+$('dlAll').onclick = () => download(chosen());
+$('dlNeed').onclick = () => download(needed());
+$('copy').onclick = copy;
+$('scan').onclick = scanFolder;
+load().catch(e => { $('status').textContent = 'Could not load the model list: ' + e.message; });
+</script>
+</body>
+</html>
