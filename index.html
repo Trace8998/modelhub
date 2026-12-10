@@ -41,6 +41,9 @@ main{padding:6px 16px 80px}
 .card.sel .tick{display:flex}
 .have{position:absolute;top:6px;left:6px;background:rgba(90,169,255,.92);color:#07213d;font-size:10px;font-weight:700;border-radius:4px;padding:1px 6px;display:none}
 .card.own .have{display:block}
+.chiprow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 16px 0}
+.chiprow .lbl{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-right:2px}
+.chip.cat.on{border-color:var(--blue)}
 #empty{color:var(--mut);padding:40px 0;text-align:center;display:none}
 #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#000c;color:#fff;padding:9px 16px;border-radius:8px;display:none;z-index:20}
 </style>
@@ -54,13 +57,17 @@ main{padding:6px 16px 80px}
   <span class="sp"></span>
   <span id="count" style="color:var(--mut);font-size:13px"></span>
   <a href="AI_GUIDE.txt" target="_blank" style="color:var(--mut);font-size:12px;text-decoration:underline">How to add a model</a>
-  <button id="scan" title="Pick the folder where your models are; anything already there gets marked as downloaded">Scan my folder</button>
+  <label style="color:var(--mut);font-size:12px;cursor:pointer;display:flex;align-items:center;gap:4px"><input type="checkbox" id="onlyNew"> Only ones I don't have</label>
+  <button id="selMiss" title="Select every shown model you don't have yet">Select missing</button>
+  <button id="scan" class="blue" title="Looks through your models folder and marks everything you already have">Check what I have</button>
+  <button id="pick" title="Choose a different folder to check" style="padding:7px 9px">&#9881;</button>
   <button id="copy">Copy for Claude</button>
   <button id="dlNeed" class="blue">Download needed</button>
   <button id="dlAll" class="go">Download all</button>
 </header>
 <div id="status"></div>
-<div id="chips"></div>
+<div id="chips" class="chiprow"></div>
+<div id="cats" class="chiprow"></div>
 <main id="main"></main>
 <div id="empty">Nothing matches.</div>
 <div id="toast"></div>
@@ -75,8 +82,83 @@ const store = {
 };
 let models = [];
 const sel = new Set();
-const owned = new Set(store.get('modelhub_owned', []));
-let activeGroup = null;
+const dl = new Set(store.get('modelhub_owned', []));      // downloaded through the site
+let scanned = new Set(store.get('modelhub_scanned', []));  // found in the user's folder
+const owned = new Set([...dl, ...scanned]);
+let activeGroup = null, activeCat = null;
+const syncOwned = () => { owned.clear(); dl.forEach(x => owned.add(x)); scanned.forEach(x => owned.add(x)); };
+
+// ---- smart search: synonyms (loose matches) and categories (filter chips)
+const SYN = [
+ ['rock','stone','boulder','pebble','cliff','rubble','ore'],
+ ['armor','armour','helmet','helm','shield','breastplate','chestplate','gauntlet','pauldron','greaves','visor'],
+ ['sword','blade','katana','saber','sabre','scimitar','rapier','claymore'],
+ ['axe','hatchet','cleaver'],
+ ['bow','arrow','crossbow','quiver'],
+ ['gun','rifle','pistol','shotgun','bullet','ammo','musket','cannon','firearm'],
+ ['tree','trunk','stump','log','branch','pine','oak','palm'],
+ ['wood','lumber','plank','timber'],
+ ['plant','bush','shrub','grass','flower','leaf','fern','weed','vine','foliage'],
+ ['mushroom','shroom','fungus','toadstool'],
+ ['house','home','hut','cabin','shack','building'],
+ ['wall','fence','barricade'],
+ ['door','gate','portal'],
+ ['coin','gold','money','cash','currency'],
+ ['gem','crystal','jewel','diamond','ruby','emerald'],
+ ['chair','stool','bench','seat','couch','sofa'],
+ ['light','lamp','torch','candle','lantern'],
+ ['skull','bone','skeleton'],
+ ['monster','creature','beast','enemy','mob'],
+ ['potion','flask','bottle','vial','elixir'],
+ ['food','fruit','bread','meat','cheese','snack'],
+ ['car','truck','vehicle','van','jeep'],
+ ['tool','pickaxe','shovel','hammer','wrench','saw','mallet'],
+ ['water','lake','pond','river','ocean','sea'],
+ ['fire','flame','campfire','bonfire','burn'],
+ ['chest','crate','box','barrel','container','sack','bag'],
+];
+const CATS = [
+ ['Armor', ['armor','armour','helmet','helm','shield','breastplate','chestplate','gauntlet','pauldron','greaves','visor','cuirass']],
+ ['Weapons', ['sword','blade','katana','dagger','knife','spear','axe','bow','arrow','crossbow','mace','club','staff','wand','gun','rifle','pistol','shotgun','bullet','ammo','cannon','flail','scythe','halberd','whip']],
+ ['Rocks', ['rock','stone','boulder','pebble','cliff','rubble','ore','cave','mountain']],
+ ['Trees & wood', ['tree','trunk','log','stump','branch','pine','oak','twig','palm','bark']],
+ ['Plants', ['plant','bush','shrub','grass','flower','leaf','fern','weed','vine','mushroom','cactus','moss','crop','farm','garden']],
+ ['Buildings', ['house','hut','cabin','shack','building','tower','castle','temple','tent','shop','tavern','barn','bridge','roof','pyramid','dungeon','ruin','fort']],
+ ['Walls & doors', ['wall','fence','gate','door','barricade','window','pillar','column','stairs','floor','arch']],
+ ['Furniture', ['chair','table','bed','couch','sofa','desk','shelf','stool','bench','cabinet','lamp','rug','shelves']],
+ ['Containers', ['chest','crate','box','barrel','sack','bag','basket','bucket','jar','pot','vase']],
+ ['Treasure', ['coin','gold','gem','crystal','jewel','diamond','ruby','emerald','treasure','loot','cash','money','ring','crown','trophy']],
+ ['Creatures', ['ant','goblin','orc','troll','skeleton','zombie','monster','dragon','demon','ghost','slime','spider','wolf','bear','bird','fish','snake','rat','bat','dwarf','elf','knight','wizard','golem','beast','creature','pet','animal','npc','character']],
+ ['Tools', ['pickaxe','shovel','hammer','wrench','saw','tool','tongs','anvil','forge','furnace','smelter','cauldron','bellows']],
+ ['Food & potions', ['food','fruit','bread','meat','cheese','potion','flask','bottle','vial','soup','cake','egg','candy','jam','berry','apple']],
+ ['Vehicles', ['car','truck','vehicle','cart','wagon','boat','ship','plane','tank','jeep','train']],
+ ['Lights & fire', ['light','lamp','torch','candle','lantern','fire','flame','campfire','bonfire']],
+ ['Icons & UI', ['icon','button','ui','badge','frame','banner','sign','flag']],
+];
+const stem = w => w.replace(/(ies)$/, 'y').replace(/(es|s)$/, m => w.length > 4 ? '' : m);
+function tokens(str) {
+  return str.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_\-\.]+/g, ' ').replace(/(\d+)/g, ' $1 ')
+    .toLowerCase().split(/\s+/).filter(Boolean).map(stem);
+}
+function termHit(toks, term) {
+  term = stem(term);
+  if (term.length <= 3) return toks.includes(term);
+  return toks.some(t => t === term || t.startsWith(term) || t.includes(term));
+}
+// umbrella words people type that mean a whole type
+const ALIAS = { nature: ['Rocks','Trees & wood','Plants'], natural: ['Rocks','Trees & wood','Plants'], environment: ['Rocks','Trees & wood','Plants','Buildings','Walls & doors'], env: ['Rocks','Trees & wood','Plants'],
+  weapon: ['Weapons'], armor: ['Armor'], armour: ['Armor'], building: ['Buildings'], structure: ['Buildings','Walls & doors'], furniture: ['Furniture'], creature: ['Creatures'], monster: ['Creatures'], enemy: ['Creatures'], character: ['Creatures'], animal: ['Creatures'],
+  tool: ['Tools'], food: ['Food & potions'], potion: ['Food & potions'], vehicle: ['Vehicles'], light: ['Lights & fire'], treasure: ['Treasure'], loot: ['Treasure'], icon: ['Icons & UI'], ui: ['Icons & UI'],  container: ['Containers'], prop: ['Containers','Furniture','Lights & fire','Tools'], props: ['Containers','Furniture','Lights & fire','Tools'] };
+function expand(term) {
+  const t = stem(term), out = new Set([t]);
+  SYN.forEach(g => { if (g.some(w => stem(w) === t || (t.length >= 4 && stem(w).startsWith(t)))) g.forEach(w => out.add(stem(w))); });
+  return [...out];
+}
+function prep(m) {
+  const nt = tokens(m.name);
+  m._tok = nt.concat(tokens(m.group));
+  m._cats = CATS.filter(c => c[1].some(w => termHit(nt, w))).map(c => c[0]);
+}
 let busy = false;
 
 function toast(msg, ms = 2600) {
@@ -88,21 +170,25 @@ const fmtMB = b => (b / 1048576).toFixed(b > 10485760 ? 0 : 1) + ' MB';
 async function load() {
   const r = await fetch('data/models.json?t=' + Date.now());
   const j = await r.json();
-  models = j.models;
+  models = j.models; models.forEach(prep);
   render();
+  autoScan();
 }
 
 function visible() {
-  const q = $('search').value.trim().toLowerCase();
+  const words = $('search').value.trim().split(/\s+/).filter(Boolean).map(w => ({ alts: expand(w), cats: ALIAS[stem(w.toLowerCase())] || ALIAS[w.toLowerCase()] || [] }));
+  const only = $('onlyNew').checked;
   return models.filter(m =>
     (!activeGroup || m.group === activeGroup) &&
-    (!q || m.name.toLowerCase().includes(q) || m.group.toLowerCase().includes(q)));
+    (!activeCat || m._cats.includes(activeCat)) &&
+    (!only || !owned.has(m.id)) &&
+    words.every(w => w.alts.some(a => termHit(m._tok, a)) || w.cats.some(c => m._cats.includes(c))));
 }
 
 function render() {
   const vis = visible();
   const groups = [...new Set(models.map(m => m.group))];
-  const chips = $('chips'); chips.innerHTML = '';
+  const chips = $('chips'); chips.innerHTML = '<span class="lbl">Game</span>';
   const all = document.createElement('span');
   all.className = 'chip' + (activeGroup ? '' : ' on'); all.textContent = 'All (' + models.length + ')';
   all.onclick = () => { activeGroup = null; render(); }; chips.appendChild(all);
@@ -114,6 +200,17 @@ function render() {
     chips.appendChild(c);
   });
 
+  const cats = $('cats'); cats.innerHTML = '';
+  const lbl = document.createElement('span'); lbl.className = 'lbl'; lbl.textContent = 'Type'; cats.appendChild(lbl);
+  CATS.forEach(([name]) => {
+    const n = models.filter(m => m._cats.includes(name) && (!activeGroup || m.group === activeGroup)).length;
+    if (!n) return;
+    const c = document.createElement('span');
+    c.className = 'chip cat' + (activeCat === name ? ' on' : '');
+    c.textContent = name + ' (' + n + ')';
+    c.onclick = () => { activeCat = activeCat === name ? null : name; render(); };
+    cats.appendChild(c);
+  });
   const main = $('main'); main.innerHTML = '';
   $('empty').style.display = vis.length ? 'none' : 'block';
   groups.forEach(g => {
@@ -203,8 +300,8 @@ async function download(list) {
       a.download = parts.length === 1 ? 'models.zip' : 'models_part' + (p + 1) + 'of' + parts.length + '.zip';
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-      parts[p].forEach(m => owned.add(m.id));
-      store.set('modelhub_owned', [...owned]);
+      parts[p].forEach(m => dl.add(m.id));
+      store.set('modelhub_owned', [...dl]); syncOwned();
     }
     $('status').textContent = 'Done: ' + list.length + ' models in ' + parts.length + ' zip' + (parts.length > 1 ? 's' : '') + '. Unzip them into your project folder.';
   } catch (e) {
@@ -243,31 +340,58 @@ async function copy() {
   toast('Copied ' + chosen().length + ' models. Paste it to Claude.');
 }
 
-async function scanFolder() {
-  if (!window.showDirectoryPicker) { toast('Folder scan needs Chrome or Edge.'); return; }
-  try {
-    const root = await showDirectoryPicker();
-    const have = new Set();
-    let seen = 0;
-    async function walk(dir, depth) {
-      if (depth > 8 || seen > 200000) return;
-      for await (const [name, h] of dir.entries()) {
-        seen++;
-        if (h.kind === 'directory') await walk(h, depth + 1);
-        else if (/\.fbx$/i.test(name)) have.add(name.toLowerCase());
-      }
+const idb = {
+  open() { return new Promise((res, rej) => { const r = indexedDB.open('modelhub', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); },
+  async get(k) { const db = await this.open(); return new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); },
+  async set(k, v) { const db = await this.open(); return new Promise((res, rej) => { const q = db.transaction('kv', 'readwrite').objectStore('kv').put(v, k); q.onsuccess = () => res(); q.onerror = () => rej(q.error); }); }
+};
+const norm = n => n.toLowerCase().replace(/\.[a-z0-9]+$/, '').replace(/[^a-z0-9]/g, '');
+
+async function scanHandle(root) {
+  const have = new Set();
+  let seen = 0;
+  async function walk(dir, depth) {
+    if (depth > 10 || seen > 300000) return;
+    for await (const [name, h] of dir.entries()) {
+      seen++;
+      if (h.kind === 'directory') { have.add('dir:' + norm(name)); await walk(h, depth + 1); }
+      else if (/\.fbx$/i.test(name)) have.add(norm(name));
     }
-    $('status').textContent = 'Scanning...';
-    await walk(root, 0);
-    let hit = 0;
-    models.forEach(m => {
-      const fbx = m.files.find(f => /\.fbx$/i.test(f.rel));
-      if (fbx && have.has(fbx.rel.split('/').pop().toLowerCase())) { owned.add(m.id); hit++; }
-    });
-    store.set('modelhub_owned', [...owned]);
-    $('status').textContent = 'Scan done: ' + hit + ' of your models are already in that folder.';
-    refresh();
-  } catch (e) { $('status').textContent = ''; }
+  }
+  $('status').textContent = 'Checking your folder...';
+  await walk(root, 0);
+  const hits = new Set();
+  models.forEach(m => {
+    const fbx = m.files.find(f => /\.fbx$/i.test(f.rel));
+    const base = fbx ? norm(fbx.rel.split('/').pop()) : norm(m.name);
+    if (have.has(base) || have.has(norm(m.name)) || have.has('dir:' + norm(m.name))) hits.add(m.id);
+  });
+  scanned = hits;
+  store.set('modelhub_scanned', [...scanned]); syncOwned();
+  const missing = models.filter(m => !owned.has(m.id)).length;
+  $('status').textContent = 'You already have ' + (models.length - missing) + ' of ' + models.length + ' models. ' + missing + ' are new to you. (Folder checked: ' + root.name + ')';
+  refresh();
+}
+async function scanFolder(forcePick) {
+  if (!window.showDirectoryPicker) { toast('Checking your folder needs Chrome or Edge.'); return; }
+  try {
+    let root = forcePick ? null : await idb.get('root');
+    if (root) {
+      let perm = await root.queryPermission({ mode: 'read' });
+      if (perm !== 'granted') perm = await root.requestPermission({ mode: 'read' });
+      if (perm !== 'granted') root = null;
+    }
+    if (!root) { root = await showDirectoryPicker({ mode: 'read' }); await idb.set('root', root); }
+    await scanHandle(root);
+  } catch (e) { if (e.name !== 'AbortError') $('status').textContent = 'Could not check the folder: ' + e.message; }
+}
+async function autoScan() {   // quietly re-check on page load if the browser still has permission
+  try {
+    if (!window.showDirectoryPicker) return;
+    const root = await idb.get('root');
+    if (root && (await root.queryPermission({ mode: 'read' })) === 'granted') await scanHandle(root);
+    else if (!root && !scanned.size) $('status').textContent = 'Tip: click "Check what I have" once and pick your models folder. The site will remember which ones you already own.';
+  } catch (e) {}
 }
 
 $('search').oninput = render;
@@ -276,7 +400,10 @@ $('clear').onclick = () => { sel.clear(); refresh(); };
 $('dlAll').onclick = () => download(chosen());
 $('dlNeed').onclick = () => download(needed());
 $('copy').onclick = copy;
-$('scan').onclick = scanFolder;
+$('scan').onclick = () => scanFolder(false);
+$('pick').onclick = () => scanFolder(true);
+$('onlyNew').onchange = render;
+$('selMiss').onclick = () => { visible().filter(m => !owned.has(m.id)).forEach(m => sel.add(m.id)); refresh(); };
 load().catch(e => { $('status').textContent = 'Could not load the model list: ' + e.message; });
 </script>
 </body>
